@@ -555,3 +555,68 @@ def test_cli_connect_then_disconnect(homes, capsys, monkeypatch):
     assert main(["disconnect", "codex"]) == 0
     assert not hooks.is_installed(codex.hook_file())
     assert agent_sync.load_config()["sources"] == {}
+
+
+def test_saved_key_wins_over_a_different_environment_key(homes, monkeypatch):
+    # connect saves a key with the project it belongs to; an AGENTCOST_API_KEY
+    # left over for the Python SDK (maybe another project) must not replace it,
+    # or sync pairs one project's id with another project's key (HTTP 403).
+    agent_sync.save_config(_config(api_key="sk_rotated"))
+    monkeypatch.setenv("AGENTCOST_API_KEY", "sk_other_project")
+
+    config = agent_sync.load_config()
+
+    assert config["api_key"] == "sk_rotated"
+    assert config["env_key_differs"] is True
+    agent_sync.save_config(config)
+    assert "env_key_differs" not in json.loads((homes / "agentcost" / "config.json").read_text())
+
+
+def test_environment_key_is_used_until_one_is_saved(homes, monkeypatch):
+    monkeypatch.setenv("AGENTCOST_API_KEY", "sk_from_env")
+    assert agent_sync.load_config()["api_key"] == "sk_from_env"
+
+
+class Refusing(Recorder):
+    """A sender whose client was refused with the given HTTP status."""
+
+    def __init__(self, status, detail):
+        super().__init__(accept=False)
+        self.client = type("Client", (), {"last_failure": (status, detail)})()
+
+
+def test_sync_after_key_regenerated_says_how_to_fix_it(homes, capsys, monkeypatch):
+    _both_sessions(homes)
+    agent_sync.save_config(_config(sources={"claude-code": {"since": "2000-01-01T00:00:00Z"}}))
+    monkeypatch.setattr(agent_sync, "_http_sender", lambda config: Refusing(401, '{"detail":"Invalid API key."}'))
+    monkeypatch.setattr(agent_sync, "load_pricing", lambda base_url, fetch: None)
+
+    assert main(["sync"]) == 1
+
+    err = capsys.readouterr().err
+    assert "regenerated" in err
+    assert "agentcost connect claude-code --api-key <new key>" in err
+
+
+def test_sync_with_a_key_from_another_project_says_so(homes, capsys, monkeypatch):
+    _both_sessions(homes)
+    agent_sync.save_config(_config(sources={"claude-code": {"since": "2000-01-01T00:00:00Z"}}))
+    monkeypatch.setattr(
+        agent_sync, "_http_sender", lambda config: Refusing(403, '{"detail":"Project ID does not match API key."}')
+    )
+    monkeypatch.setattr(agent_sync, "load_pricing", lambda base_url, fetch: None)
+
+    assert main(["sync"]) == 1
+
+    assert "belongs to a different project" in capsys.readouterr().err
+
+
+def test_connect_with_a_new_key_replaces_the_saved_one(homes, capsys, monkeypatch):
+    _both_sessions(homes)
+    agent_sync.save_config(_config(api_key="sk_old", sources={}))
+    monkeypatch.setattr(agent_sync, "_http_sender", lambda config: Recorder())
+    monkeypatch.setattr(agent_sync, "load_pricing", lambda base_url, fetch: None)
+
+    assert main(["connect", "codex", "--api-key", "sk_new", "--project-id", "proj", "--no-hook"]) == 0
+
+    assert agent_sync.load_config()["api_key"] == "sk_new"

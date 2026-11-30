@@ -87,7 +87,8 @@ class AgentCostHTTPClient:
         base_url: str = "",
         timeout: float = 10.0,
         max_retries: int = 3,
-        debug: bool = False
+        debug: bool = False,
+        warn_on_fatal: bool = True,
     ):
         """
         Args:
@@ -96,8 +97,14 @@ class AgentCostHTTPClient:
             timeout: Request timeout in seconds
             max_retries: Number of retry attempts
             debug: Enable debug logging
+            warn_on_fatal: Warn about a rejected key or project. Callers that
+                explain the failure themselves (the agentcost CLI) turn it off
+                and read ``last_failure``.
         """
         self.api_key = api_key
+        self.warn_on_fatal = warn_on_fatal
+        # (HTTP status, server detail) of the last refused request, if any.
+        self.last_failure: Optional[tuple] = None
         if not base_url:
             import os
             base_url = os.getenv("AGENTCOST_API_URL", "https://api.agentcost.tech")
@@ -236,7 +243,9 @@ class AgentCostHTTPClient:
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else None
             text = e.response.text if e.response is not None else str(e)
-            self._report_fatal(status, text)
+            self.last_failure = (status, text)
+            if self.warn_on_fatal:
+                self._report_fatal(status, text)
             if self.debug:
                 print(f"[AgentCost] Error: HTTP error: {status} - {text}")
             return False

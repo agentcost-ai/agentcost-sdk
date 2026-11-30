@@ -5,6 +5,56 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+## [0.3.2] - 2026-11-30
+
+### Added
+- **Idempotency key on every event.** Each intercepted call (OpenAI,
+  Anthropic, Gemini, LangChain) now carries a UUID `event_id`, minted once when
+  the event is created. Retries of the same batch resend the same ids, so a
+  batch the server stored but whose response was lost (timeout, 502) is
+  reported back as a duplicate instead of being billed twice. A caller-supplied
+  `event_id` is kept.
+- **OpenAI-compatible gateways.** OpenAI events record, in `metadata`:
+  `response_model` (the model the endpoint reported serving; the requested
+  `model` is still the priced field), `response_id` (the endpoint's id for the
+  call, for reconciling against a gateway console), and `gateway_host` (the
+  base_url host, only when it is not `api.openai.com`; host only, never the
+  path).
+- **`metadata.usage_source`** on OpenAI events: `response` (counts from the
+  endpoint's usage object), `estimated` (streamed call whose output tokens were
+  counted locally because no usage arrived; input tokens are 0 unless the
+  endpoint reported them), or `missing` (no usage at all; the zero counts are
+  placeholders, not zero usage). Previously all three looked identical.
+
+### Changed
+- **`stream_options` fallback.** When the SDK has injected
+  `stream_options.include_usage` and the endpoint refuses it, the call is resent
+  once without it. This used to require the error text to name
+  `stream_options`; a 400/422 that rejects an "unsupported/unknown/extra field
+  or parameter" now qualifies too. Rate limits, auth and server errors are
+  never resent. Such events carry `metadata.stream_options_rejected: true`.
+  Options the caller set themselves are never removed.
+- Interceptor-written metadata keys (`usage_source`, `response_model`,
+  `response_id`, `gateway_host`, `stream_options_rejected`) take precedence over
+  caller metadata of the same name.
+
+### Fixed
+- **A rotated API key works after one `agentcost connect`.** The key saved by
+  `agentcost connect` now wins over `AGENTCOST_API_KEY`. Before, a variable left
+  set for the Python SDK (often for another project) replaced the saved key at
+  sync time, so the CLI sent one project's id with another project's key and
+  every sync was refused with HTTP 403. The variable is still used when no key
+  is saved, and by `connect` when `--api-key` is not given.
+- **`agentcost sync` says why usage was refused and how to fix it.** A rejected
+  key (HTTP 401, typically after the key was regenerated in the dashboard) or a
+  key from another project (HTTP 403) now prints the cause and the one command
+  that fixes it, `agentcost connect <agent> --api-key <new key>`, instead of a
+  hint about `track_costs.init()`. Unsent usage is kept for the next sync.
+- **`agentcost status`** shows which key a machine uses (first and last
+  characters) and warns when `AGENTCOST_API_KEY` holds a different one.
+
 ## [0.3.1] - 2026-10-12
 
 ### Added

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from typing import List, Optional, Sequence
 
@@ -196,11 +197,39 @@ def _print_sync(result: dict, dry_run: bool) -> None:
     if result.get("named"):
         print(f"Named {result['named']:,} session(s).")
     if not dry_run and not result["ok"]:
+        _print_failure(result.get("failure"), connected=list(result.get("sources") or []))
+
+
+RECONNECT = (
+    "Copy the project's current key from Settings > API key in the dashboard, then run:\n"
+    "    agentcost connect {source} --api-key <new key>\n"
+    "once on this machine. It updates the key for every connected agent."
+)
+
+
+def _print_failure(failure: Optional[tuple], connected: Sequence[str]) -> None:
+    """Say why the backend refused usage, and the one command that fixes it."""
+    status, detail = failure if failure else (None, "")
+    source = connected[0] if connected else "claude-code"
+    if status == 401:
+        reason = (
+            "the API key was rejected. This happens when the key is regenerated "
+            "in the dashboard: the old key stops working at once."
+        )
+    elif status == 403 and "match" in (detail or ""):
+        reason = "the saved API key belongs to a different project than the one connected."
+    elif status == 403:
+        reason = "the project is disabled, or the key is not allowed to send to it."
+    else:
         print(
             "agentcost: the backend did not accept everything; the rest is kept "
             "and goes with the next sync.",
             file=sys.stderr,
         )
+        return
+    print(f"agentcost: nothing was sent: {reason}", file=sys.stderr)
+    print(RECONNECT.format(source=source), file=sys.stderr)
+    print("Usage is kept on this machine and goes with the next sync.", file=sys.stderr)
 
 
 def _resolve_project(config: dict) -> Optional[str]:
@@ -253,7 +282,7 @@ def _print_enforcement(name: str, policy: Optional[dict]) -> None:
 def _connect(args) -> int:
     source = SOURCES[args.source]
     config = agent_sync.load_config()
-    config["api_key"] = args.api_key or config.get("api_key")
+    config["api_key"] = args.api_key or os.environ.get("AGENTCOST_API_KEY") or config.get("api_key")
     config["base_url"] = args.base_url or config["base_url"]
     if not config["api_key"]:
         print("agentcost: give --api-key, or set AGENTCOST_API_KEY", file=sys.stderr)
@@ -263,7 +292,9 @@ def _connect(args) -> int:
     if not project_id:
         print(
             f"agentcost: {config['base_url']} did not accept that API key. "
-            "Nothing was changed.",
+            "Nothing was changed. If you regenerated the key, copy the new one "
+            "from Settings > API key in the dashboard; the old one stops working "
+            "at once.",
             file=sys.stderr,
         )
         return 2
@@ -345,6 +376,13 @@ def _status() -> int:
         print("No coding agent is connected. Run `agentcost connect <agent>`.")
         return 0
     print(f"Project {config.get('project_id')} at {config['base_url']}")
+    key = config.get("api_key") or ""
+    print(f"API key: {key[:6]}...{key[-4:]}" if len(key) > 12 else "API key: not set")
+    if config.get("env_key_differs"):
+        print(
+            "Note: AGENTCOST_API_KEY in this shell holds a different key. The key "
+            "saved by `agentcost connect` is the one used; run connect again to change it."
+        )
     print(f"Last sync: {agent_sync.load_state().get('last_sync') or 'never'}")
     pending = agent_sync.run_sync(config, dry_run=True)["sources"]
     for name in config["sources"]:

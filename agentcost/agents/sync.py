@@ -63,9 +63,21 @@ def write_json(path: Path, data: Dict[str, Any]) -> None:
 
 
 def load_config() -> Dict[str, Any]:
+    """The saved config, with environment fallbacks.
+
+    The key saved by `agentcost connect` wins over AGENTCOST_API_KEY: connect
+    stores the key together with the project it belongs to, and that variable
+    is often set for the Python SDK, sometimes for another project. Pairing one
+    project's id with another project's key is refused by the backend (403).
+    The variable is used only when nothing is saved yet; `env_key_differs`
+    lets `status` and `sync` say when it is being ignored.
+    """
     config = read_json(home() / "config.json")
     config.setdefault("sources", {})
-    config["api_key"] = os.environ.get("AGENTCOST_API_KEY") or config.get("api_key")
+    env_key = os.environ.get("AGENTCOST_API_KEY")
+    saved = config.get("api_key")
+    config["api_key"] = saved or env_key
+    config["env_key_differs"] = bool(saved and env_key and env_key != saved)
     config["base_url"] = (
         os.environ.get("AGENTCOST_API_URL") or config.get("base_url") or DEFAULT_BASE_URL
     )
@@ -73,7 +85,7 @@ def load_config() -> Dict[str, Any]:
 
 
 def save_config(config: Dict[str, Any]) -> None:
-    write_json(home() / "config.json", config)
+    write_json(home() / "config.json", {k: v for k, v in config.items() if k != "env_key_differs"})
 
 
 def load_state() -> Dict[str, Any]:
@@ -352,6 +364,8 @@ def run_sync(
             for batch in batches:
                 if not send(batch):
                     result["ok"] = False
+                    client = getattr(send, "client", None)
+                    result["failure"] = getattr(client, "last_failure", None)
                     break
                 sent += len(batch)
                 if len(batches) > PACED_ABOVE_BATCHES:
@@ -386,5 +400,14 @@ def run_sync(
 def _http_sender(config: Dict[str, Any]) -> Sender:
     from ..http_client import AgentCostHTTPClient
 
-    client = AgentCostHTTPClient(api_key=config["api_key"], base_url=config["base_url"])
-    return lambda batch: client.send_events(config["project_id"], batch)
+    # The CLI explains a refusal itself (see cli._print_failure), in terms of
+    # `agentcost connect` rather than track_costs.init().
+    client = AgentCostHTTPClient(
+        api_key=config["api_key"], base_url=config["base_url"], warn_on_fatal=False
+    )
+
+    def send(batch: List[Dict[str, Any]]) -> bool:
+        return client.send_events(config["project_id"], batch)
+
+    send.client = client  # type: ignore[attr-defined]
+    return send

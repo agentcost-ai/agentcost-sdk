@@ -361,6 +361,13 @@ class AgentCostTracker:
         the intercepted call. The exception is a stream consumed after its
         step() closes, which lands in whatever context iterates it.
         """
+        # Idempotency key, minted once here where the event is created. The
+        # batcher and HTTP client resend this same dict on every retry, so a
+        # batch the server stored but whose response was lost (timeout, 502)
+        # is recognised as a duplicate instead of being billed twice.
+        # Outcome/session records are not events and have no such field.
+        if "record_type" not in event:
+            event.setdefault("event_id", uuid.uuid4().hex)
         try:
             fields = trace_context.current_trace_fields()
             if "trace_id" in fields:

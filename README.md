@@ -61,6 +61,7 @@ response = llm.invoke("Hello!")
 - **Workflow Tracing**: Group a multi-step run and get cost per run, per step and per tool
 - **Coding Agents**: `agentcost connect claude-code` or `codex` tracks every session on the machine, with no code at all
 - **Pre-deployment Analysis**: `agentcost analyze` estimates cost and finds loops before you ship — entirely offline
+- **OpenAI-Compatible Gateways**: gateways, proxies and self-hosted `base_url` endpoints, with the served model, response id and where the usage came from
 - **Local Mode**: Test without a backend
 
 ## Configuration
@@ -409,12 +410,56 @@ async for chunk in llm.astream("Tell me a story"):
 # Event recorded after stream completes
 ```
 
+## OpenAI-Compatible Gateways and Proxies
+
+An OpenAI client pointed at any `base_url` is tracked like OpenAI itself; no
+extra setup:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GATEWAY_API_KEY"])
+
+with track_costs.agent("researcher"):
+    with track_costs.workflow("nightly-report"):        # one job run = one trace
+        client.chat.completions.create(model="gpt-4o", messages=[...])
+```
+
+For these calls the event's `metadata` also records:
+
+| key | meaning |
+|---|---|
+| `gateway_host` | the `base_url` host (host only, never the path); omitted for `api.openai.com` |
+| `response_model` | model the endpoint said it served. The requested `model` stays the priced field |
+| `response_id` | the endpoint's id for the call, to reconcile against the gateway's own console |
+| `usage_source` | `response`: counts came from the endpoint. `estimated`: a streamed call whose output was counted locally because the endpoint sent no usage. `missing`: no usage at all; the zero counts are placeholders, not zero usage |
+| `stream_options_rejected` | see below |
+
+Streamed chat calls get `stream_options={"include_usage": True}` unless you set
+`stream_options` yourself. If the endpoint refuses it (an error naming
+`stream_options`/`include_usage`, or a 400/422 rejecting an unsupported or
+unknown field), the call is resent once without it and the event carries
+`stream_options_rejected: true`. Rate-limit, auth, server and validation errors
+are never resent.
+
+AgentCost prices the call from the model and token counts the gateway reports.
+A gateway that bills with its own multipliers will not show the same figure in
+its console; `response_id` is there to match the two up. Step-by-step setup:
+[gateway guide](https://github.com/agentcost-ai/agentcost-js/blob/main/docs/gateways.md).
+
+## TypeScript / JavaScript
+
+The same tracking for Node.js (18+) is in
+[`@agentcost/sdk`](https://www.npmjs.com/package/@agentcost/sdk)
+([source](https://github.com/agentcost-ai/agentcost-js)): OpenAI, Anthropic,
+Google Gen AI, LangChain.js and the Vercel AI SDK, with the same event fields.
+
 ## Event Structure
 
 Each tracked event contains:
 
 ```python
 {
+    "event_id": "9f1c...",     # idempotency key; a resent batch is not counted twice
     "agent_name": "my-agent",
     "model": "gpt-4",
     "input_tokens": 150,
@@ -429,6 +474,9 @@ Each tracked event contains:
     "metadata": {"conversation_id": "conv_456"}
 }
 ```
+
+Calls inside `workflow()` also carry `trace_id`, `span_id`, `workflow`,
+`step_name` and `tool_name`. Gateway calls add the metadata keys above.
 
 ## Dynamic Pricing (Real-Time Updates)
 

@@ -10,11 +10,13 @@ Supports:
 - Streaming responses (sync and async)
 """
 
+import re
 import time
 import hashlib
 from functools import wraps
-from typing import Callable, Optional
+from typing import Callable, Optional, Tuple
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from .cost_calculator import calculate_cost
 from .config import get_config
@@ -110,6 +112,121 @@ def _cached_input_tokens(usage) -> int:
     if details is None:
         return 0
     return getattr(details, "cached_tokens", 0) or 0
+
+
+# ── Call metadata ────────────────────────────────────────────────
+#
+# Keys the interceptor writes into event metadata. They describe the call as
+# observed, never its content, and are written after caller metadata so a
+# caller key of the same name cannot misreport where a figure came from.
+#
+#   response_model  model id the endpoint reported serving (may differ from
+#                   the requested `model`, which stays the priced field)
+#   response_id     the endpoint's id for the call, for reconciling a row
+#                   against a gateway or provider console
+#   gateway_host    host of a non-OpenAI base_url (gateway, proxy, Azure...)
+#   usage_source    where input/output token counts came from:
+#                     "response"  - the endpoint's usage object
+#                     "estimated" - streamed call whose output_tokens was
+#                                   counted locally from the streamed text
+#                                   because usage reported none; input_tokens
+#                                   is the endpoint's figure if usage arrived
+#                                   at all, otherwise unknown (recorded as 0)
+#                     "missing"   - no usage and nothing to count from; both
+#                                   token counts are 0 placeholders, not zero
+#                                   usage
+#   stream_options_rejected  True when the endpoint refused the injected
+#                   stream_options and the call was resent without it
+
+USAGE_FROM_RESPONSE = "response"
+USAGE_ESTIMATED = "estimated"
+USAGE_MISSING = "missing"
+
+# Hosts that are OpenAI itself; any other base_url is recorded as a gateway.
+_OPENAI_HOSTS = frozenset({"api.openai.com"})
+
+# Bounded so a misbehaving endpoint cannot bloat every event.
+_MAX_ID_LEN = 255
+
+
+def _gateway_host(resource) -> Optional[str]:
+    """Host of the client's base_url when it is not OpenAI's own API.
+
+    Host only: a base_url path can carry deployment names or tokens.
+    """
+    try:
+        base_url = getattr(getattr(resource, "_client", None), "base_url", None)
+        if base_url is None:
+            return None
+        host = getattr(base_url, "host", None) or urlsplit(str(base_url)).hostname
+    except Exception:
+        return None
+    if not host:
+        return None
+    host = str(host).lower()
+    return None if host in _OPENAI_HOSTS else host[:_MAX_ID_LEN]
+
+
+def _short(value) -> Optional[str]:
+    return value[:_MAX_ID_LEN] if isinstance(value, str) and value else None
+
+
+def _response_identity(obj) -> Tuple[Optional[str], Optional[str]]:
+    """(model, id) as the endpoint reported them, or None for each."""
+    if obj is None:
+        return None, None
+    return _short(getattr(obj, "model", None)), _short(getattr(obj, "id", None))
+
+
+# Generic wording for "you sent a field I do not accept". Only consulted for
+# a 400/422, and only when we injected stream_options ourselves.
+_PARAM_REJECTION = re.compile(
+    # Not "invalid": that word describes a bad *value* ("invalid value for
+    # parameter temperature"), which dropping stream_options cannot fix.
+    r"\b(unsupported|unrecogni[sz]ed|unknown|unexpected|extra|"
+    r"not (?:allowed|permitted|supported))\b[^.\n]{0,40}?"
+    r"\b(fields?|param(?:eter)?s?|arguments?|keys?|propert(?:y|ies))\b",
+    re.IGNORECASE,
+)
+
+
+def _rejects_stream_options(exc: Exception) -> bool:
+    """True when an error is the endpoint refusing our injected stream_options.
+
+    An error that names the option is accepted whatever its type -- that was
+    the original rule, and also covers an old openai package raising TypeError
+    for an unknown keyword. Generic "unsupported field" wording is accepted
+    only on a 400/422, so rate limits, auth failures and server errors are
+    never resent.
+    """
+    param = getattr(exc, "param", None)
+    if isinstance(param, str) and "stream_options" in param:
+        return True
+    message = str(exc)
+    if "stream_options" in message or "include_usage" in message:
+        return True
+    if getattr(exc, "status_code", None) not in (400, 422):
+        return False
+    return bool(_PARAM_REJECTION.search(message))
+
+
+def _call_metadata(
+    gateway_host: Optional[str],
+    usage_source: str,
+    response_model: Optional[str] = None,
+    response_id: Optional[str] = None,
+    stream_options_rejected: bool = False,
+) -> dict:
+    meta = {"usage_source": usage_source}
+    if response_model:
+        meta["response_model"] = response_model
+    if response_id:
+        meta["response_id"] = response_id
+    if gateway_host:
+        meta["gateway_host"] = gateway_host
+    if stream_options_rejected:
+        meta["stream_options_rejected"] = True
+    return meta
 
 
 def _get_effective_agent_name(config, explicit: Optional[str] = None) -> str:
@@ -224,6 +341,7 @@ class OpenAIInterceptor:
         streaming: bool = False,
         cached_tokens: int = 0,
         capabilities: Optional[dict] = None,
+        call_metadata: Optional[dict] = None,
     ) -> dict:
         """Build a standardized event dict."""
         cost = calculate_cost(
@@ -255,6 +373,11 @@ class OpenAIInterceptor:
         except ImportError:
             pass
 
+        if call_metadata:
+            # After caller metadata: these record what was observed on the
+            # wire, so a caller key of the same name must not overwrite them.
+            event["metadata"] = {**event.get("metadata", {}), **call_metadata}
+
         if capabilities:
             # Reserved namespace, merged after user metadata so a caller's own
             # keys can never collide with the capability fingerprint.
@@ -279,6 +402,8 @@ class OpenAIInterceptor:
         start_time: float,
         error_message: Optional[str] = None,
         capabilities: Optional[dict] = None,
+        gateway_host: Optional[str] = None,
+        stream_options_rejected: bool = False,
     ) -> None:
         """Build and emit the event for a finished non-streaming call.
 
@@ -289,12 +414,19 @@ class OpenAIInterceptor:
         try:
             usage = getattr(response, "usage", None)
             input_tokens, output_tokens = _usage_tokens(usage)
+            response_model, response_id = _response_identity(response)
             self._emit(self._build_event(
                 model, agent_name, input_tokens, output_tokens,
                 int((time.time() - start_time) * 1000),
                 input_hash, error_message,
                 cached_tokens=_cached_input_tokens(usage),
                 capabilities=capabilities,
+                call_metadata=_call_metadata(
+                    gateway_host,
+                    USAGE_FROM_RESPONSE if usage else USAGE_MISSING,
+                    response_model, response_id,
+                    stream_options_rejected,
+                ),
             ))
         except Exception:
             self._on_tracking_error()
@@ -369,7 +501,9 @@ class OpenAIInterceptor:
             agent_name = _get_effective_agent_name(config)
             input_hash = _hash_input(_extract_input_text(kwargs))
             caps = fingerprint(kwargs)
+            gateway = _gateway_host(client_self)
             injected_usage = interceptor._prepare_stream_usage(kwargs)
+            options_rejected = False
 
             start_time = time.time()
             error_message = None
@@ -382,9 +516,10 @@ class OpenAIInterceptor:
                     # Some OpenAI-compatible gateways reject stream_options
                     # outright — retry as the caller originally wrote it rather
                     # than breaking their app.
-                    if injected_usage and "stream_options" in str(e):
+                    if injected_usage and _rejects_stream_options(e):
                         kwargs.pop("stream_options", None)
                         injected_usage = False
+                        options_rejected = True
                         response = original(client_self, *args, **kwargs)
                     else:
                         raise
@@ -393,7 +528,8 @@ class OpenAIInterceptor:
                     return _SyncStreamWrapper(
                         response, model, agent_name, input_hash, start_time,
                         interceptor, hide_usage_chunk=injected_usage,
-                        capabilities=caps,
+                        capabilities=caps, gateway_host=gateway,
+                        stream_options_rejected=options_rejected,
                     )
 
                 return response
@@ -409,6 +545,8 @@ class OpenAIInterceptor:
                     interceptor._record_call(
                         response, model, agent_name, input_hash,
                         start_time, error_message, capabilities=caps,
+                        gateway_host=gateway,
+                        stream_options_rejected=options_rejected,
                     )
                 exit_tracking(token)
 
@@ -436,7 +574,9 @@ class OpenAIInterceptor:
             agent_name = _get_effective_agent_name(config)
             input_hash = _hash_input(_extract_input_text(kwargs))
             caps = fingerprint(kwargs)
+            gateway = _gateway_host(client_self)
             injected_usage = interceptor._prepare_stream_usage(kwargs)
+            options_rejected = False
 
             start_time = time.time()
             error_message = None
@@ -447,9 +587,10 @@ class OpenAIInterceptor:
                     response = await original(client_self, *args, **kwargs)
                 except Exception as e:
                     # See the sync twin: retry without the injected option.
-                    if injected_usage and "stream_options" in str(e):
+                    if injected_usage and _rejects_stream_options(e):
                         kwargs.pop("stream_options", None)
                         injected_usage = False
+                        options_rejected = True
                         response = await original(client_self, *args, **kwargs)
                     else:
                         raise
@@ -458,7 +599,8 @@ class OpenAIInterceptor:
                     return _AsyncStreamWrapper(
                         response, model, agent_name, input_hash, start_time,
                         interceptor, hide_usage_chunk=injected_usage,
-                        capabilities=caps,
+                        capabilities=caps, gateway_host=gateway,
+                        stream_options_rejected=options_rejected,
                     )
 
                 return response
@@ -473,6 +615,8 @@ class OpenAIInterceptor:
                     interceptor._record_call(
                         response, model, agent_name, input_hash,
                         start_time, error_message, capabilities=caps,
+                        gateway_host=gateway,
+                        stream_options_rejected=options_rejected,
                     )
                 exit_tracking(token)
 
@@ -486,7 +630,8 @@ class _StreamUsageMixin:
     """Bookkeeping shared by the sync and async Stream wrappers."""
 
     def __init__(self, stream, model, agent_name, input_hash, start_time,
-                 interceptor, hide_usage_chunk=False, capabilities=None):
+                 interceptor, hide_usage_chunk=False, capabilities=None,
+                 gateway_host=None, stream_options_rejected=False):
         self._stream = stream
         self._model = model
         self._agent_name = agent_name
@@ -494,12 +639,17 @@ class _StreamUsageMixin:
         self._start_time = start_time
         self._interceptor = interceptor
         self._capabilities = capabilities
+        self._gateway_host = gateway_host
+        self._stream_options_rejected = stream_options_rejected
         self._output_tokens = 0
         self._input_tokens = 0
         self._cached_tokens = 0
         self._accumulated_content = ""
         self._emitted = False
         self._hide_usage_chunk = hide_usage_chunk
+        self._usage_seen = False
+        self._response_model = None
+        self._response_id = None
 
     def __getattr__(self, name):
         # object.__getattribute__ so a missing _stream raises instead of
@@ -518,7 +668,23 @@ class _StreamUsageMixin:
             return False
         return not getattr(chunk, "choices", None) and bool(getattr(chunk, "usage", None))
 
+    def _note_identity(self, obj) -> None:
+        """Keep the first model/id the stream reports."""
+        response_model, response_id = _response_identity(obj)
+        self._response_model = self._response_model or response_model
+        self._response_id = self._response_id or response_id
+
     def _process_chunk(self, chunk):
+        # Chat chunks carry model/id directly. Responses API events (typed
+        # "response.*") carry them only on a nested response object; their own
+        # fields are never read, so no other id can be mistaken for the call's.
+        event_type = getattr(chunk, "type", None)
+        if isinstance(event_type, str) and event_type.startswith("response."):
+            nested = getattr(chunk, "response", None)
+            if nested is not None:
+                self._note_identity(nested)
+        else:
+            self._note_identity(chunk)
         if hasattr(chunk, "choices") and chunk.choices:
             delta = chunk.choices[0].delta
             if hasattr(delta, "content") and delta.content:
@@ -533,6 +699,7 @@ class _StreamUsageMixin:
     def _record_usage(self, usage):
         if not usage:
             return
+        self._usage_seen = True
         input_tokens, output_tokens = _usage_tokens(usage)
         if input_tokens:
             self._input_tokens = input_tokens
@@ -548,11 +715,13 @@ class _StreamUsageMixin:
         latency_ms = int((time.time() - self._start_time) * 1000)
 
         # If no usage info from stream, estimate output tokens
+        usage_source = USAGE_FROM_RESPONSE if self._usage_seen else USAGE_MISSING
         if self._output_tokens == 0 and self._accumulated_content:
             from .token_counter import TokenCounter
             self._output_tokens = TokenCounter.count_tokens(
                 self._accumulated_content, self._model
             )
+            usage_source = USAGE_ESTIMATED
 
         event = self._interceptor._build_event(
             self._model, self._agent_name,
@@ -560,6 +729,11 @@ class _StreamUsageMixin:
             latency_ms, self._input_hash, error_message,
             streaming=True, cached_tokens=self._cached_tokens,
             capabilities=self._capabilities,
+            call_metadata=_call_metadata(
+                self._gateway_host, usage_source,
+                self._response_model, self._response_id,
+                self._stream_options_rejected,
+            ),
         )
         self._interceptor._emit(event)
 

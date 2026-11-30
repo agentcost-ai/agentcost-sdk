@@ -32,6 +32,9 @@ class TestTraceContext:
         """The whole feature is additive: untraced code emits what it always did."""
         tracker._record_event({"model": "m", "cost": 1.0})
         event = _events()[0]
+        # The idempotency key is stamped on every event, traced or not; it is
+        # the only addition allowed here.
+        assert event.pop("event_id")
         assert event == {"model": "m", "cost": 1.0}
 
     def test_workflow_stamps_trace_id(self, tracker):
@@ -142,7 +145,9 @@ class TestTraceContext:
         """Instrumenting a helper must not depend on how it is called."""
         with track_costs.step("orphan"):
             tracker._record_event({"model": "m"})
-        assert _events()[0] == {"model": "m"}
+        event = _events()[0]
+        assert event.pop("event_id")  # idempotency key only, no trace fields
+        assert event == {"model": "m"}
 
     def test_exception_still_restores_context(self, tracker):
         with pytest.raises(ValueError):
