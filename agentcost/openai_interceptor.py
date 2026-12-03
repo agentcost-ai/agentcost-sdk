@@ -25,6 +25,7 @@ from .capabilities import CAPABILITY_KEY, fingerprint
 # interceptor) calls OpenAI under the hood. Shared by every interceptor — see
 # _reentrancy.py for why it is a ContextVar and not a thread-local.
 from ._reentrancy import in_tracking, enter_tracking, exit_tracking
+from . import limits as _limits
 
 
 def _hash_input(input_text: str) -> str:
@@ -499,6 +500,7 @@ class OpenAIInterceptor:
             model = kwargs.get("model", args[0] if args else "unknown")
             is_stream = kwargs.get("stream", False)
             agent_name = _get_effective_agent_name(config)
+            model = _limits.gate(agent_name, model, kwargs, _extract_input_text(kwargs), token)
             input_hash = _hash_input(_extract_input_text(kwargs))
             caps = fingerprint(kwargs)
             gateway = _gateway_host(client_self)
@@ -572,6 +574,7 @@ class OpenAIInterceptor:
             model = kwargs.get("model", args[0] if args else "unknown")
             is_stream = kwargs.get("stream", False)
             agent_name = _get_effective_agent_name(config)
+            model = _limits.gate(agent_name, model, kwargs, _extract_input_text(kwargs), token)
             input_hash = _hash_input(_extract_input_text(kwargs))
             caps = fingerprint(kwargs)
             gateway = _gateway_host(client_self)

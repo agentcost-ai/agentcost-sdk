@@ -10,6 +10,7 @@ two sessions at the same moment neither loses a call nor counts one twice.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -210,12 +211,19 @@ def refresh_policy(config: Dict[str, Any], force: bool = False) -> Optional[Dict
 
     import requests
 
+    headers = {"Authorization": f"Bearer {config['api_key']}"}
+    if held.get("version") and not force:
+        headers["If-None-Match"] = f'"{held["version"]}"'
     try:
         response = requests.get(
             f"{config['base_url'].rstrip('/')}/v1/guardrails/policy",
-            headers={"Authorization": f"Bearer {config['api_key']}"},
+            headers=headers,
             timeout=90 if force else 10,
         )
+        if response.status_code == 304 and held:
+            held["at"] = time.time()
+            write_json(path, held)
+            return held
         served = response.json() if response.ok else None
     except (requests.RequestException, ValueError):
         served = None
@@ -227,6 +235,9 @@ def refresh_policy(config: Dict[str, Any], force: bool = False) -> Optional[Dict
         "guardrails": {rail["agent_name"]: rail for rail in served.get("guardrails") or []},
         "tool_tags": served.get("tool_tags") or {},
         "budget": served.get("budget") or {},
+        # Pausing an agent in the dashboard refuses its next prompt or tool.
+        "paused_agents": served.get("paused_agents") or [],
+        "version": served.get("version") or "",
     }
     write_json(path, policy)
     return policy
@@ -384,6 +395,9 @@ def run_sync(
                     state.setdefault("names", {}).update(remember)
                     result["named"] = len(records)
 
+            if result["ok"]:
+                result["decisions"] = _send_decisions(send)
+
             state["last_sync"] = datetime.now(timezone.utc).isoformat()
             write_json(home() / "state.json", state)
 
@@ -395,6 +409,81 @@ def run_sync(
             result["sources"][name] = _summarize(by_source[name])
         result["sent"] = sent
         return result
+
+
+def _decision_record(line: Dict[str, Any], raw: str) -> Dict[str, Any]:
+    """A decision the gate kept, as the record the SDKs send for one: the
+    server stores it as a decision, never as usage."""
+    record: Dict[str, Any] = {
+        # From the line itself, so a retried send is recognised, not doubled.
+        "event_id": "gate-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32],
+        "agent_name": line.get("agent_name") or "unknown",
+        "model": line.get("model") or "none",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "cost": 0.0,
+        "latency_ms": 0,
+        "timestamp": line.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+        "success": line.get("action") != "blocked",
+        "metadata": {
+            "limit_decision": {
+                "rule": line.get("rule"),
+                "action": line.get("action"),
+                "detail": line.get("detail"),
+                "model": line.get("model"),
+                "tool_name": line.get("tool_name"),
+                "cost_avoided_usd": 0.0,
+                "standalone": True,
+            }
+        },
+    }
+    if line.get("tool_name"):
+        record["tool_name"] = line["tool_name"]
+    if line.get("session_id"):
+        record["metadata"]["session_id"] = line["session_id"]
+    return record
+
+
+def _send_decisions(send: Sender) -> int:
+    """Send what the gate stopped, warned about or observed since the last sync.
+
+    The file is moved aside before reading, so a decision the gate writes
+    meanwhile waits for the next sync instead of being lost. Kept for a retry
+    if the send fails.
+    """
+    from .gate import DECISIONS_FILE
+
+    live = home() / DECISIONS_FILE
+    pending = home() / (DECISIONS_FILE + ".sending")
+    if not pending.exists():
+        if not live.exists():
+            return 0
+        try:
+            os.replace(live, pending)
+        except OSError:
+            return 0
+
+    records = []
+    try:
+        for raw in pending.read_text(encoding="utf-8").splitlines():
+            try:
+                line = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(line, dict):
+                records.append(_decision_record(line, raw))
+    except OSError:
+        return 0
+
+    for index in range(0, len(records), MAX_SERVER_BATCH_SIZE):
+        if not send(records[index : index + MAX_SERVER_BATCH_SIZE]):
+            return 0
+    try:
+        pending.unlink()
+    except OSError:
+        pass
+    return len(records)
 
 
 def _http_sender(config: Dict[str, Any]) -> Sender:

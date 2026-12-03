@@ -17,6 +17,7 @@ from .config import get_config
 from .capabilities import CAPABILITY_KEY, fingerprint, merge_config
 from .cost_calculator import calculate_cost
 from ._reentrancy import in_tracking, enter_tracking, exit_tracking
+from . import limits as _limits
 
 
 def _hash_contents(contents: Any) -> str:
@@ -253,6 +254,7 @@ class GeminiInterceptor:
                 return original(client_self, *args, **kwargs)
             token = enter_tracking()
             model, agent, input_hash, started, caps = interceptor._call_context(kwargs)
+            model = _limits.gate(agent, model, kwargs, "", token)
             response, error = None, None
             try:
                 response = original(client_self, *args, **kwargs)
@@ -277,6 +279,7 @@ class GeminiInterceptor:
                 return await original(client_self, *args, **kwargs)
             token = enter_tracking()
             model, agent, input_hash, started, caps = interceptor._call_context(kwargs)
+            model = _limits.gate(agent, model, kwargs, "", token)
             response, error = None, None
             try:
                 response = await original(client_self, *args, **kwargs)
@@ -301,6 +304,7 @@ class GeminiInterceptor:
                 return original(client_self, *args, **kwargs)
             token = enter_tracking()
             model, agent, input_hash, started, caps = interceptor._call_context(kwargs)
+            model = _limits.gate(agent, model, kwargs, "", token)
             try:
                 stream = original(client_self, *args, **kwargs)
             except Exception as exc:
@@ -330,6 +334,7 @@ class GeminiInterceptor:
                 return await original(client_self, *args, **kwargs)
             token = enter_tracking()
             model, agent, input_hash, started, caps = interceptor._call_context(kwargs)
+            model = _limits.gate(agent, model, kwargs, "", token)
             try:
                 stream = await original(client_self, *args, **kwargs)
             except Exception as exc:

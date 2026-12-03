@@ -30,7 +30,7 @@ from .test_agents import (  # noqa: F401  (homes is an autouse fixture)
 )
 
 
-def _policy(homes, rails=(), tags=None, budget=None):
+def _policy(homes, rails=(), tags=None, budget=None, paused=None):
     path = homes / "agentcost" / "policy.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     policy = {
@@ -38,6 +38,7 @@ def _policy(homes, rails=(), tags=None, budget=None):
         "guardrails": {rail["agent_name"]: rail for rail in rails},
         "tool_tags": tags or {},
         "budget": budget or {},
+        "paused_agents": paused or [],
     }
     path.write_text(json.dumps(policy), encoding="utf-8")
 
@@ -306,8 +307,9 @@ def test_install_with_gate_and_clean_removal(homes):
 
 
 class _Served:
-    def __init__(self, body, ok=True):
+    def __init__(self, body, ok=True, status_code=None):
         self.ok, self._body = ok, body
+        self.status_code = status_code or (200 if ok else 500)
 
     def json(self):
         return self._body
@@ -370,3 +372,120 @@ def test_cli_connect_enforce(homes, capsys, monkeypatch):
     assert hooks.is_installed(claude_code.hook_file(), hooks.GATE_MARKER)
     assert main(["status"]) == 0
     assert "enforcing guardrails" in capsys.readouterr().out
+
+
+def test_a_paused_agent_is_refused_its_tools_and_prompts(homes):
+    _policy(homes, paused=["claude-code"])
+
+    assert "paused" in gate.decide("claude-code", _pre_tool("Read"))
+    assert "paused" in gate.decide("claude-code", _prompt())
+    # A subagent of a paused agent is paused with it.
+    assert gate.decide("claude-code", _pre_tool("Read", agent_type="Plan"))
+    assert gate.decide("codex", _pre_tool("shell")) is None
+
+
+# -- Modes -----------------------------------------------------------------
+
+
+def test_each_mode_decides_what_a_breaking_tool_call_does(homes):
+    def rail(mode):
+        return {"agent_name": "claude-code", "allowed_tools": ["Read"], "mode": mode}
+
+    _policy(homes, [rail("observe")])
+    verdict = gate.judge("claude-code", _pre_tool("Bash"))
+    assert verdict["action"] == "observed" and verdict["rule"] == "tool"
+    assert gate.decide("claude-code", _pre_tool("Bash")) is None
+
+    _policy(homes, [rail("warn")])
+    verdict = gate.judge("claude-code", _pre_tool("Bash"))
+    assert gate.decide("claude-code", _pre_tool("Bash")) is None
+    assert "only warns" in gate.answer("claude-code", _pre_tool("Bash"), verdict)["systemMessage"]
+
+    _policy(homes, [rail("block")])
+    assert "Bash" in gate.decide("claude-code", _pre_tool("Bash"))
+
+    # A coding agent's model cannot be switched from outside: switching stops it.
+    _policy(homes, [rail("downgrade")])
+    assert gate.decide("claude-code", _pre_tool("Bash"))
+
+
+def test_a_policy_without_modes_still_enforces(homes):
+    """A server that predates modes meant every rule to be enforced."""
+    _policy(homes, [{"agent_name": "claude-code", "allowed_tools": ["Read"]}])
+    assert gate.judge("claude-code", _pre_tool("Bash"))["action"] == "blocked"
+
+
+def test_an_observed_rule_never_hides_a_spent_budget(homes):
+    path = _claude_session(homes, [_assistant("msg_1", [TEXT], stop="end_turn")])
+    _policy(homes, [{"agent_name": "claude-code", "allowed_models": [], "mode": "observe"}],
+            budget=_budget())
+    _connected(billing="api")
+
+    verdict = gate.judge("claude-code", _prompt(path))
+    assert verdict["rule"] == "budget" and verdict["action"] == "blocked"
+
+
+def test_a_paused_agent_is_stopped_whatever_its_mode(homes):
+    _policy(homes, [{"agent_name": "claude-code", "mode": "observe"}], paused=["claude-code"])
+    assert "paused" in gate.decide("claude-code", _pre_tool("Read"))
+
+
+def test_decisions_reach_the_dashboard_on_the_next_sync(homes):
+    _policy(homes, [{"agent_name": "claude-code", "allowed_tools": ["Read"], "mode": "block"},
+                    {"agent_name": "codex", "allowed_tools": ["shell"], "mode": "observe"}])
+
+    for _ in range(2):
+        refused = _run_gate(homes, "claude-code", json.dumps(_pre_tool("Bash")).encode())
+        assert b"deny" in refused.stdout
+        watched = _run_gate(homes, "codex", json.dumps(_pre_tool("apply_patch")).encode())
+        assert watched.stdout == b""
+
+    sender = Recorder()
+    result = agent_sync.run_sync(_config(), sender=sender, fetch_pricing=False)
+
+    assert result["decisions"] == 3  # each refusal; an observation once per session
+    sent = [event for batch in sender.batches for event in batch]
+    decisions = [e["metadata"]["limit_decision"] for e in sent if "limit_decision" in e["metadata"]]
+    assert sorted(d["action"] for d in decisions) == ["blocked", "blocked", "observed"]
+    assert all(d["standalone"] and d["rule"] == "tool" for d in decisions)
+    assert {e["agent_name"] for e in sent if e["cost"] == 0.0} >= {"claude-code", "codex"}
+
+    # Sent once: the next sync has nothing to add.
+    assert agent_sync.run_sync(_config(), sender=Recorder(), fetch_pricing=False)["decisions"] == 0
+
+
+def test_decisions_are_kept_when_the_send_fails(homes):
+    _policy(homes, [{"agent_name": "claude-code", "allowed_tools": ["Read"]}])
+    gate.record(gate.judge("claude-code", _pre_tool("Bash")), _pre_tool("Bash"))
+
+    failing = Recorder(accept=False)
+    agent_sync._send_decisions(failing)
+    first = failing.ids
+
+    retry = Recorder()
+    assert agent_sync._send_decisions(retry) == 1
+    assert retry.ids == first  # the same id, so the server keeps one
+
+
+def test_refresh_policy_keeps_the_held_copy_on_304(homes, monkeypatch):
+    import requests
+
+    sent = []
+    served = {**SERVED, "version": "v1"}
+    monkeypatch.setattr(requests, "get", lambda *a, **k: sent.append(k["headers"]) or _Served(served))
+    first = agent_sync.refresh_policy(_config(), force=True)
+    assert first["version"] == "v1"
+
+    monkeypatch.setattr(
+        requests, "get",
+        lambda *a, **k: sent.append(k["headers"]) or _Served(None, ok=False, status_code=304),
+    )
+    path = homes / "agentcost" / "policy.json"
+    held = json.loads(path.read_text(encoding="utf-8"))
+    held["at"] = 0  # stale, so it is asked for again
+    path.write_text(json.dumps(held), encoding="utf-8")
+
+    again = agent_sync.refresh_policy(_config())
+    assert sent[-1]["If-None-Match"] == '"v1"'
+    assert again["guardrails"] == first["guardrails"] and again["at"] > 0
+    assert gate.decide("claude-code", _pre_tool("Bash"))

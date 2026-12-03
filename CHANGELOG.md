@@ -7,6 +7,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
+### Added
+- **Runtime limits.** The project's guardrails and budget are applied before
+  each call, in this process, from a policy held in memory and refreshed every
+  minute (`agentcost/limits.py`). Each guardrail's mode decides what a breaking
+  call does: `observe` (runs, recorded), `warn` (runs, one warning per agent
+  and rule), `block` (raises `agentcost.LimitReached` before anything is
+  sent), or `downgrade` (sent to the guardrail's fallback model). Applies to
+  OpenAI, Anthropic and Gemini calls, sync, async and streamed. LangChain
+  calls can be stopped but not switched; a switch there becomes a warning.
+- Checked before each call: a paused agent (always refused), the allowed
+  models, the budget hard cap (refused, or switched to the budget's fallback
+  model), and the per-run cost limit, from the run's recorded spend plus an
+  estimate for this call.
+- Checked in `track_costs.tool(...)`, before the tool runs: allowed tools,
+  read-only (write-tagged tools) and tool calls per run. A tool has no cheaper
+  model, so `downgrade` stops it.
+- Every decision travels in the call's event as `metadata.limit_decision`; a
+  refused call or a tool decision is sent as a record of its own, which the
+  server stores as a decision, never as usage.
+- The tools a request offers the model are reported by name, once per new
+  set, so a guardrail can cover a tool before it first runs.
+- The policy is fetched with `If-None-Match`, by the SDK and by
+  `agentcost sync`; an unchanged policy costs a 304 with no body.
+- `init(limits=False)` turns it off. It is off in `local_mode`. Existing
+  guardrails start in `observe`, so upgrading changes no call until a mode is
+  chosen in the dashboard. With no current policy (never fetched, or older
+  than a day) calls are allowed, unless the project fails closed.
+- Coding-agent gate: follows each guardrail's mode. `block` and `downgrade`
+  refuse (a coding agent's model cannot be switched from outside), `warn`
+  lets the call run and shows the reason in Claude Code, `observe` lets it
+  run. A policy without modes, from an older server, still refuses every
+  breach. An agent paused in the dashboard has its prompts and tools refused.
+- Coding-agent gate: every decision is kept locally and sent with the next
+  `agentcost sync`, so the dashboard shows what was stopped on each machine.
+  Refusals are kept every time; observations and warnings once per session,
+  rule and action. A failed send is retried without being counted twice.
+
 ## [0.3.2] - 2026-11-30
 
 ### Added

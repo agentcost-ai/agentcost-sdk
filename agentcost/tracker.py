@@ -102,6 +102,7 @@ class AgentCostTracker:
         custom_pricing: Optional[Dict[str, Dict[str, float]]] = None,
         global_metadata: Optional[Dict[str, Any]] = None,
         local_mode: bool = False,
+        limits: bool = True,
         **kwargs
     ) -> "AgentCostTracker":
         """
@@ -119,6 +120,11 @@ class AgentCostTracker:
             custom_pricing: Custom model pricing overrides
             global_metadata: Metadata to attach to all events
             local_mode: Store events locally instead of sending to backend
+            limits: Apply the project's guardrails and budget before each call
+                (default True). Rules start in observe mode, which records what
+                a rule would do without changing anything; a rule only blocks
+                or switches model once someone sets it to in the dashboard.
+                Off in local_mode.
         
         Returns:
             Self for method chaining
@@ -220,6 +226,23 @@ class AgentCostTracker:
                 debug=debug,
             )
         
+        # Runtime limits: the project's guardrails and budget, held in memory
+        # and applied before each call (agentcost/limits.py).
+        from . import limits as limits_module
+
+        if limits and not local_mode and api_key and project_id:
+            engine = limits_module.LimitsEngine(
+                api_key=api_key,
+                project_id=project_id,
+                base_url=resolved_url,
+                emit=self._record_event,
+                debug=debug,
+            )
+            limits_module.set_engine(engine)
+            engine.start()
+        else:
+            limits_module.set_engine(None)
+
         # Auto-detect and start all available framework interceptors.
         # Each interceptor patches the SDK it finds installed; if the SDK
         # is not present the interceptor returns False and is skipped.
@@ -293,6 +316,10 @@ class AgentCostTracker:
         for interceptor in self._interceptors:
             interceptor.stop()
         self._interceptors = []
+
+        from . import limits as limits_module
+
+        limits_module.set_engine(None)
         
         if self._batcher:
             self._batcher.shutdown()
@@ -387,6 +414,17 @@ class AgentCostTracker:
         except Exception:
             # Enrichment must never cost the caller an event.
             pass
+        # After enrichment, so the run (trace_id) is known: attach the limit
+        # decision taken for this call, and count its cost toward the run and
+        # the budget.
+        try:
+            from . import limits as limits_module
+
+            engine = limits_module.get_engine()
+            if engine is not None and "record_type" not in event:
+                engine.on_event(event)
+        except Exception:
+            pass
         self._batcher.add(event)
 
     @contextmanager
@@ -424,7 +462,18 @@ class AgentCostTracker:
         Usage:
             with track_costs.tool("web_search"):
                 results = search(query)
+
+        Applies the project's limits first: a tool the agent may not use, a
+        write tool under read-only, or one over the run's tool-call limit
+        raises ``agentcost.LimitReached`` here, before the tool runs, when the
+        agent's guardrail is set to block.
         """
+        from . import limits as limits_module
+
+        agent = _agent_name_var.get(None) or (
+            self._config.default_agent_name if self._config else "default"
+        )
+        limits_module.before_tool(agent, name)
         with trace_context.tool(name, **extra) as span_id:
             yield span_id
 

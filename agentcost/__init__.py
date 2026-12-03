@@ -90,6 +90,9 @@ from .tracker import (
 # Trace helpers for reading the active context (advanced usage)
 from .trace import current_trace_id, current_trace_fields
 
+# Runtime limits: raised instead of a call or tool the project refuses.
+from .limits import LimitReached
+
 # Expose configuration
 from .config import AgentCostConfig, DEFAULT_PRICING
 
@@ -127,6 +130,7 @@ except Exception:
     GeminiInterceptor = None  # type: ignore
 
 __all__ = [
+    "LimitReached",
     # Version
     "__version__",
     

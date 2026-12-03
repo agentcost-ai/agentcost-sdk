@@ -26,6 +26,7 @@ from .cost_calculator import calculate_cost
 from .config import get_config
 from .capabilities import CAPABILITY_KEY, fingerprint
 from ._reentrancy import in_tracking, enter_tracking, exit_tracking
+from . import limits as _limits
 
 
 def _hash_input(input_text: str) -> str:
@@ -348,6 +349,7 @@ class AnthropicInterceptor:
             model = kwargs.get("model", "unknown")
             agent_name = _get_effective_agent_name(config)
             input_text = _request_text(kwargs)
+            model = _limits.gate(agent_name, model, kwargs, input_text, token)
             input_hash = _hash_input(input_text)
             caps = fingerprint(kwargs)
 
@@ -403,6 +405,7 @@ class AnthropicInterceptor:
             model = kwargs.get("model", "unknown")
             agent_name = _get_effective_agent_name(config)
             input_text = _request_text(kwargs)
+            model = _limits.gate(agent_name, model, kwargs, input_text, None)
             input_hash = _hash_input(input_text)
             caps = fingerprint(kwargs)
 
@@ -436,6 +439,7 @@ class AnthropicInterceptor:
             model = kwargs.get("model", "unknown")
             agent_name = _get_effective_agent_name(config)
             input_text = _request_text(kwargs)
+            model = _limits.gate(agent_name, model, kwargs, input_text, token)
             input_hash = _hash_input(input_text)
             caps = fingerprint(kwargs)
 
@@ -492,6 +496,7 @@ class AnthropicInterceptor:
             model = kwargs.get("model", "unknown")
             agent_name = _get_effective_agent_name(config)
             input_text = _request_text(kwargs)
+            model = _limits.gate(agent_name, model, kwargs, input_text, None)
             input_hash = _hash_input(input_text)
             caps = fingerprint(kwargs)
 

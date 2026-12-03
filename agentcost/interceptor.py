@@ -22,6 +22,7 @@ from .config import get_config
 # or Anthropic SDK call, this depth counter prevents the lower-level
 # interceptor from emitting a duplicate event.
 from ._reentrancy import in_tracking, enter_tracking, exit_tracking
+from . import limits as _limits
 
 
 def _get_effective_agent_name(config, explicit: Optional[str] = None) -> str:
@@ -259,6 +260,7 @@ class LangChainInterceptor:
             
             input_text = TokenCounter.extract_text_from_input(input_data)
             input_tokens = TokenCounter.count_tokens(input_text, model_name)
+            _limits.gate(agent_name, model_name, {}, input_text, depth_token, can_downgrade=False)
             
             error_message = None
             response = None
@@ -324,6 +326,7 @@ class LangChainInterceptor:
             
             input_text = TokenCounter.extract_text_from_input(input_data)
             input_tokens = TokenCounter.count_tokens(input_text, model_name)
+            _limits.gate(agent_name, model_name, {}, input_text, depth_token, can_downgrade=False)
             
             error_message = None
             response = None
@@ -382,6 +385,7 @@ class LangChainInterceptor:
 
             input_text = TokenCounter.extract_text_from_input(input_data)
             input_tokens = TokenCounter.count_tokens(input_text, model_name)
+            _limits.gate(agent_name, model_name, {}, input_text, None, can_downgrade=False)
 
             accumulated_content = ""
             reported_input = 0
@@ -472,6 +476,7 @@ class LangChainInterceptor:
             # Count input tokens
             input_text = TokenCounter.extract_text_from_input(input_data)
             input_tokens = TokenCounter.count_tokens(input_text, model_name)
+            _limits.gate(agent_name, model_name, {}, input_text, None, can_downgrade=False)
 
             # Accumulate streamed content
             accumulated_content = ""
