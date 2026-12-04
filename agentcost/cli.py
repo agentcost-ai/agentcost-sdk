@@ -1,7 +1,7 @@
 """
 AgentCost command line interface.
 
-    agentcost analyze ./agent --model gpt-4o --runs-per-day 2000
+    agentcost analyze ./agent --model gpt-5.5 --runs-per-day 2000
     agentcost analyze --events run.json --json report.json
 
     agentcost connect claude-code --api-key sk_...
@@ -51,7 +51,7 @@ TRACK A CODING AGENT ON THIS MACHINE          <agent>: {agents}
 
 ESTIMATE AN AGENT BEFORE YOU DEPLOY IT        runs offline, sends nothing
 
-  agentcost analyze ./agent --model gpt-4o        What the prompt and skill files cost per call
+  agentcost analyze ./agent --model gpt-5.5       What the prompt and skill files cost per call
       --events run.json --runs-per-day 2000         Cost per run and per month, from a recorded run
       --fail-on high                                Exit non-zero on a finding; for CI
       --json report.json                            Also write the full report
@@ -91,8 +91,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     analyze_parser.add_argument(
         "--model",
-        default="gpt-4o",
-        help="Model to price against (default: gpt-4o).",
+        default="gpt-5.5",
+        help="Model to price against (default: gpt-5.5).",
     )
     analyze_parser.add_argument(
         "--runs-per-day",

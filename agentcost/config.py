@@ -29,7 +29,12 @@ MIN_FLUSH_INTERVAL = 0.1
 # Fallback pricing when backend is unreachable.
 # Synced with backend's DEFAULT_PRICING for consistency.
 DEFAULT_PRICING: Dict[str, Dict[str, float]] = {
-    # OpenAI
+    # OpenAI (current)
+    'gpt-5.6': {'input': 0.005, 'output': 0.03},
+    'gpt-5.5': {'input': 0.005, 'output': 0.03},
+    'gpt-5.4-mini': {'input': 0.00075, 'output': 0.0045},
+    'gpt-5.4-nano': {'input': 0.0002, 'output': 0.00125},
+    # OpenAI (older, kept so calls to them are still priced)
     'gpt-4': {'input': 0.03, 'output': 0.06},
     'gpt-4-turbo': {'input': 0.01, 'output': 0.03},
     'gpt-4-turbo-preview': {'input': 0.01, 'output': 0.03},
@@ -41,7 +46,11 @@ DEFAULT_PRICING: Dict[str, Dict[str, float]] = {
     'o1-preview': {'input': 0.015, 'output': 0.06},
     'o1-mini': {'input': 0.003, 'output': 0.012},
     
-    # Anthropic
+    # Anthropic (current)
+    'claude-opus-5': {'input': 0.005, 'output': 0.025},
+    'claude-sonnet-5-5': {'input': 0.002, 'output': 0.01},
+    'claude-haiku-5-5': {'input': 0.0001, 'output': 0.0005},
+    # Anthropic (older)
     'claude-3-opus': {'input': 0.015, 'output': 0.075},
     'claude-3-sonnet': {'input': 0.003, 'output': 0.015},
     'claude-3-haiku': {'input': 0.00025, 'output': 0.00125},
@@ -70,8 +79,12 @@ DEFAULT_PRICING: Dict[str, Dict[str, float]] = {
     'gemini-2.5-flash': {'input': 0.0003, 'output': 0.0025},
     'gemini-2.5-flash-lite': {'input': 0.0001, 'output': 0.0004},
     'gemini-3-pro-preview': {'input': 0.002, 'output': 0.012},
+    'gemini-3.1-pro-preview': {'input': 0.002, 'output': 0.012},
+    'gemini-3.5-flash': {'input': 0.0015, 'output': 0.009},
 
     # DeepSeek
+    'deepseek-v4-pro': {'input': 0.00132, 'output': 0.00396},
+    'deepseek-v4-flash': {'input': 0.0003, 'output': 0.0012},
     'deepseek-chat': {'input': 0.00014, 'output': 0.00028},
     'deepseek-coder': {'input': 0.00014, 'output': 0.00028},
     'deepseek-reasoner': {'input': 0.00055, 'output': 0.00219},

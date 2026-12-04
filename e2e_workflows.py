@@ -20,7 +20,7 @@ import httpx
 
 BASE_URL = os.environ["AGENTCOST_E2E_URL"].rstrip("/")
 IN_TOK, OUT_TOK = 25, 15
-MODEL = "gpt-4o-mini"
+MODEL = "gpt-5.4-mini"
 
 failures = []
 

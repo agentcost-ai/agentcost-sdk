@@ -18,21 +18,21 @@ Usage:
     # OpenAI
     from openai import OpenAI
     client = OpenAI()
-    response = client.chat.completions.create(model="gpt-4o", messages=[...])
+    response = client.chat.completions.create(model="gpt-5.5", messages=[...])
     
     # Anthropic
     from anthropic import Anthropic
     client = Anthropic()
-    message = client.messages.create(model="claude-3-5-sonnet-20241022", ...)
+    message = client.messages.create(model="claude-sonnet-5-5", ...)
 
     # Gemini (Google Gen AI SDK)
     from google import genai
     client = genai.Client()
-    response = client.models.generate_content(model="gemini-2.5-flash", contents="Hello, world!")
+    response = client.models.generate_content(model="gemini-3.5-flash", contents="Hello, world!")
     
     # LangChain / LangGraph
     from langchain_openai import ChatOpenAI
-    llm = ChatOpenAI(model="gpt-4")
+    llm = ChatOpenAI(model="gpt-5.5")
     response = llm.invoke("Hello!")
     
     ## Multi-step agents: group a run so cost can be read per workflow,

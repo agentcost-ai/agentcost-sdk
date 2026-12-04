@@ -32,21 +32,21 @@ track_costs.init(api_key="your_api_key", project_id="my-project")
 # OpenAI — automatically tracked
 from openai import OpenAI
 client = OpenAI()
-response = client.chat.completions.create(model="gpt-4o", messages=[{"role": "user", "content": "Hello!"}])
+response = client.chat.completions.create(model="gpt-5.5", messages=[{"role": "user", "content": "Hello!"}])
 
 # Anthropic — automatically tracked
 from anthropic import Anthropic
 client = Anthropic()
-message = client.messages.create(model="claude-3-5-sonnet-20241022", max_tokens=100, messages=[{"role": "user", "content": "Hello!"}])
+message = client.messages.create(model="claude-sonnet-5-5", max_tokens=100, messages=[{"role": "user", "content": "Hello!"}])
 
 # Gemini — automatically tracked (Google Gen AI SDK)
 from google import genai
 client = genai.Client()
-response = client.models.generate_content(model="gemini-2.5-flash", contents="Hello!")
+response = client.models.generate_content(model="gemini-3.5-flash", contents="Hello!")
 
 # LangChain — automatically tracked
 from langchain_openai import ChatOpenAI
-llm = ChatOpenAI(model="gpt-4")
+llm = ChatOpenAI(model="gpt-5.5")
 response = llm.invoke("Hello!")
 ```
 
@@ -159,7 +159,7 @@ from it.
 
 ```bash
 # What do the prompt and skill files cost on every call?
-agentcost analyze ./agent --model gpt-4o
+agentcost analyze ./agent --model gpt-5.5
 ```
 
 For a cost-per-run figure, record one representative run in local mode and
@@ -183,8 +183,8 @@ agentcost analyze ./agent --events run.json --runs-per-day 2000
 ```
 
 ```
-Prompt and skill files  (gpt-4o)
-  3 file(s), 8,163 tokens, $0.020407 per call just to send them
+Prompt and skill files  (gpt-5.5)
+  3 file(s), 8,163 tokens, $0.040815 per call just to send them
 
 Test run
   3 run(s), 4.0 calls per run, $0.044000 per run (worst $0.044000)
@@ -202,7 +202,7 @@ Findings (3)
 
 | Flag | Purpose |
 |---|---|
-| `--model` | Model to price against (default `gpt-4o`) |
+| `--model` | Model to price against (default `gpt-5.5`) |
 | `--events` | Events from a local-mode run (JSON array or JSONL) |
 | `--runs-per-day` | Expected volume, to project a monthly cost |
 | `--pattern` | Glob to include; repeatable (defaults cover prompt and doc files) |
@@ -421,7 +421,7 @@ client = OpenAI(base_url=os.environ["GATEWAY_BASE_URL"], api_key=os.environ["GAT
 
 with track_costs.agent("researcher"):
     with track_costs.workflow("nightly-report"):        # one job run = one trace
-        client.chat.completions.create(model="gpt-4o", messages=[...])
+        client.chat.completions.create(model="gpt-5.5", messages=[...])
 ```
 
 For these calls the event's `metadata` also records:
@@ -461,11 +461,11 @@ Each tracked event contains:
 {
     "event_id": "9f1c...",     # idempotency key; a resent batch is not counted twice
     "agent_name": "my-agent",
-    "model": "gpt-4",
+    "model": "gpt-5.5",
     "input_tokens": 150,
     "output_tokens": 80,
     "total_tokens": 230,
-    "cost": 0.0093,            # USD, real-time calculated
+    "cost": 0.00315,           # USD, real-time calculated
     "latency_ms": 1234,        # Measured latency
     "timestamp": "2026-01-23T10:30:45.123Z",
     "success": True,
@@ -497,7 +497,7 @@ track_costs.init(
 )
 
 # Prices are fetched once and cached
-# GET http://localhost:8000/v1/pricing → {"pricing": {"gpt-4": {"input": 0.03, ...}}}
+# GET http://localhost:8000/v1/pricing → {"pricing": {"gpt-5.5": {"input": 0.005, ...}}}
 ```
 
 ### Manually Update Pricing
@@ -526,7 +526,7 @@ curl http://localhost:8000/v1/pricing/gpt-4
 # Update pricing (admin)
 curl -X POST http://localhost:8000/v1/pricing \
   -H "Content-Type: application/json" \
-  -d '{"gpt-4": {"input": 0.025, "output": 0.05}}'
+  -d '{"gpt-5.5": {"input": 0.005, "output": 0.03}}'
 ```
 
 ## Pricing Coverage (3500+ models)
@@ -537,11 +537,11 @@ Pricing coverage is not the same as automatic tracking. Calls are intercepted fo
 
 | Provider         | Models                                                              |
 | ---------------- | ------------------------------------------------------------------- |
-| OpenAI           | gpt-4, gpt-4-turbo, gpt-4o, gpt-4o-mini, gpt-3.5-turbo, o1, o1-mini |
-| Anthropic        | claude-3-opus/sonnet/haiku, claude-3.5-sonnet/haiku, claude-4-opus  |
-| Google           | gemini-pro, gemini-1.5-pro/flash, gemini-2.0-flash/flash-lite, gemini-2.5-pro/flash/flash-lite, gemini-3-pro-preview |
+| OpenAI           | gpt-5.6, gpt-5.5, gpt-5.4-mini/nano; older gpt-4o, gpt-4, gpt-3.5 and o1 models |
+| Anthropic        | claude-opus-5, claude-sonnet-5-5, claude-haiku-5-5; older claude-3, 3.5 and 4 models |
+| Google           | gemini-3.5-flash, gemini-3.1-pro-preview, gemini-3-pro-preview; older 1.5, 2.0 and 2.5 models |
 | Groq             | llama-3.1-8b/70b, llama-3.2-3b, llama-3.3-70b, mixtral-8x7b         |
-| DeepSeek         | deepseek-chat, deepseek-coder, deepseek-reasoner                    |
+| DeepSeek         | deepseek-v4-pro, deepseek-v4-flash; older deepseek-chat/coder/reasoner |
 | Cohere           | command, command-light, command-r, command-r-plus                   |
 | Mistral          | mistral-small/medium/large                                          |
 | Together AI      | llama-3-70b/8b-chat, meta-llama models                              |
