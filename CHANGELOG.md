@@ -7,6 +7,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-04
+
+### Added
+- Offline fallback prices for current models: `gpt-5.6`, `gpt-5.5`,
+  `gpt-5.4-mini`, `gpt-5.4-nano`, `claude-opus-5`, `claude-sonnet-5-5`,
+  `claude-haiku-5-5`, `gemini-3.5-flash`, `gemini-3.1-pro-preview`,
+  `deepseek-v4-pro` and `deepseek-v4-flash`. In `local_mode`, or before the
+  live price list has loaded, these were costed at $0.00. Older models stay
+  listed so calls to them are still priced.
+
+### Changed
+- `agentcost analyze` prices against `gpt-5.5` by default (was `gpt-4o`,
+  which OpenAI retires on January 14, 2027).
+- README and docstring examples use current models.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
