@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+### Fixed
+- OpenAI calls made through `with_raw_response` or `with_streaming_response`
+  are now recorded with their real token usage. `create()` returns the HTTP
+  response unread in that mode, so the call was recorded before its body was
+  parsed, with no usage. The OpenAI Agents SDK streams this way, so every
+  `Runner.run_streamed` run was recorded at $0. The call is now recorded when
+  the caller parses the response (a stream, when it is consumed). Calls made
+  through LangChain are still recorded once.
+
 ## [0.4.1] - 2026-12-04
 
 ### Added

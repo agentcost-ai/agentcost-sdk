@@ -13,6 +13,7 @@ Supports:
 import re
 import time
 import hashlib
+import inspect
 from functools import wraps
 from typing import Callable, Optional, Tuple
 from datetime import datetime, timezone
@@ -499,6 +500,7 @@ class OpenAIInterceptor:
 
             model = kwargs.get("model", args[0] if args else "unknown")
             is_stream = kwargs.get("stream", False)
+            raw_mode = _is_raw_response(kwargs)
             agent_name = _get_effective_agent_name(config)
             model = _limits.gate(agent_name, model, kwargs, _extract_input_text(kwargs), token)
             input_hash = _hash_input(_extract_input_text(kwargs))
@@ -526,6 +528,26 @@ class OpenAIInterceptor:
                     else:
                         raise
 
+                if raw_mode:
+                    # Usage is in the body the caller has not parsed yet:
+                    # track whatever parse() returns instead.
+                    def on_parsed(parsed):
+                        if is_stream:
+                            return _SyncStreamWrapper(
+                                parsed, model, agent_name, input_hash, start_time,
+                                interceptor, hide_usage_chunk=injected_usage,
+                                capabilities=caps, gateway_host=gateway,
+                                stream_options_rejected=options_rejected,
+                            )
+                        interceptor._record_call(
+                            parsed, model, agent_name, input_hash, start_time, None,
+                            capabilities=caps, gateway_host=gateway,
+                            stream_options_rejected=options_rejected,
+                        )
+                        return parsed
+
+                    return _RawResponseProxy(response, on_parsed)
+
                 if is_stream:
                     return _SyncStreamWrapper(
                         response, model, agent_name, input_hash, start_time,
@@ -542,8 +564,9 @@ class OpenAIInterceptor:
 
             finally:
                 # A streaming call that raised never produced a stream to wrap,
-                # so its error is only recorded here.
-                if not is_stream or error_message is not None:
+                # so its error is only recorded here. A raw response is
+                # recorded when the caller parses it.
+                if (not is_stream and not raw_mode) or error_message is not None:
                     interceptor._record_call(
                         response, model, agent_name, input_hash,
                         start_time, error_message, capabilities=caps,
@@ -573,6 +596,7 @@ class OpenAIInterceptor:
 
             model = kwargs.get("model", args[0] if args else "unknown")
             is_stream = kwargs.get("stream", False)
+            raw_mode = _is_raw_response(kwargs)
             agent_name = _get_effective_agent_name(config)
             model = _limits.gate(agent_name, model, kwargs, _extract_input_text(kwargs), token)
             input_hash = _hash_input(_extract_input_text(kwargs))
@@ -598,6 +622,25 @@ class OpenAIInterceptor:
                     else:
                         raise
 
+                if raw_mode:
+                    # See the sync twin.
+                    def on_parsed(parsed):
+                        if is_stream:
+                            return _AsyncStreamWrapper(
+                                parsed, model, agent_name, input_hash, start_time,
+                                interceptor, hide_usage_chunk=injected_usage,
+                                capabilities=caps, gateway_host=gateway,
+                                stream_options_rejected=options_rejected,
+                            )
+                        interceptor._record_call(
+                            parsed, model, agent_name, input_hash, start_time, None,
+                            capabilities=caps, gateway_host=gateway,
+                            stream_options_rejected=options_rejected,
+                        )
+                        return parsed
+
+                    return _RawResponseProxy(response, on_parsed)
+
                 if is_stream:
                     return _AsyncStreamWrapper(
                         response, model, agent_name, input_hash, start_time,
@@ -613,8 +656,9 @@ class OpenAIInterceptor:
                 raise
 
             finally:
-                # See the sync wrapper: a failed stream is recorded here.
-                if not is_stream or error_message is not None:
+                # See the sync wrapper: a failed stream is recorded here, a
+                # raw response when it is parsed.
+                if (not is_stream and not raw_mode) or error_message is not None:
                     interceptor._record_call(
                         response, model, agent_name, input_hash,
                         start_time, error_message, capabilities=caps,
@@ -624,6 +668,63 @@ class OpenAIInterceptor:
                 exit_tracking(token)
 
         return tracked
+
+
+# ── Raw responses ────────────────────────────────────────────────
+
+# Set by the OpenAI SDK's with_raw_response / with_streaming_response wrappers.
+# create() then returns the HTTP response unread, and the caller calls parse()
+# to get the completion or the event stream. The OpenAI Agents SDK streams this
+# way, so without this every streamed agent run was recorded with no usage.
+_RAW_RESPONSE_HEADER = "x-stainless-raw-response"
+
+
+def _is_raw_response(kwargs) -> bool:
+    headers = kwargs.get("extra_headers")
+    try:
+        return any(str(key).lower() == _RAW_RESPONSE_HEADER for key in headers)
+    except TypeError:
+        return False
+
+
+class _RawResponseProxy:
+    """
+    Stands in for an unread APIResponse and tracks what parse() returns.
+
+    parse() is synchronous on APIResponse and LegacyAPIResponse and a coroutine
+    on AsyncAPIResponse; both are handled. The tracked result is cached, so a
+    second parse() returns the same object rather than recording twice, as the
+    OpenAI SDK itself caches it. A caller that never parses (reading .text or
+    .json() directly) is not recorded: the usage is never seen.
+    """
+
+    _UNSET = object()
+
+    def __init__(self, response, on_parsed):
+        self._response = response
+        self._on_parsed = on_parsed
+        self._parsed = _RawResponseProxy._UNSET
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_response"), name)
+
+    def parse(self, *args, **kwargs):
+        if self._parsed is not _RawResponseProxy._UNSET:
+            cached = self._parsed
+            if inspect.iscoroutinefunction(getattr(self._response, "parse", None)):
+                async def again():
+                    return cached
+                return again()
+            return cached
+
+        result = self._response.parse(*args, **kwargs)
+        if inspect.isawaitable(result):
+            async def finish():
+                self._parsed = self._on_parsed(await result)
+                return self._parsed
+            return finish()
+        self._parsed = self._on_parsed(result)
+        return self._parsed
 
 
 # ── Stream wrappers ──────────────────────────────────────────────

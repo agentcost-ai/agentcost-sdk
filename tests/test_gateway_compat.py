@@ -470,3 +470,69 @@ class TestCompatibility:
         event = _one(tracker)
         assert set(event) <= allowed, set(event) - allowed
         assert len(event["event_id"]) <= 64
+
+
+# ── Raw responses (with_raw_response / with_streaming_response) ───────────
+
+class TestRawResponses:
+    """
+    create() through with_raw_response or with_streaming_response returns the
+    HTTP response unread; usage arrives only when the caller parses it. The
+    OpenAI Agents SDK streams this way (Runner.run_streamed).
+    """
+
+    def test_raw_response_is_recorded_when_parsed(self, tracker):
+        raw = _client(Endpoint()).chat.completions.with_raw_response.create(
+            model=REQUESTED, messages=_msgs())
+        assert _events(tracker) == []
+        completion = raw.parse()
+        assert completion.choices[0].message.content == "Hello there"
+        assert raw.parse() is completion
+        event = _one(tracker)
+        assert (event["input_tokens"], event["output_tokens"]) == (12, 3)
+        assert event["metadata"]["usage_source"] == "response"
+
+    def test_raw_response_keeps_http_details(self, tracker):
+        raw = _client(Endpoint()).chat.completions.with_raw_response.create(
+            model=REQUESTED, messages=_msgs())
+        assert raw.http_response.status_code == 200
+        raw.parse()
+
+    def test_streaming_response_stream_is_recorded(self, tracker):
+        client = _client(Endpoint())
+        with client.chat.completions.with_streaming_response.create(
+                model=REQUESTED, messages=_msgs(), stream=True) as response:
+            for _ in response.parse():
+                pass
+        event = _one(tracker)
+        assert event["streaming"] is True
+        assert (event["input_tokens"], event["output_tokens"]) == (12, 3)
+
+    def test_async_responses_stream_as_the_agents_sdk_reads_it(self, tracker):
+        async def run():
+            client = _async_client(Endpoint())
+            async with client.responses.with_streaming_response.create(
+                    model=REQUESTED, input=PROMPT, stream=True) as response:
+                stream = await response.parse()
+                async for _ in stream:
+                    pass
+        asyncio.run(run())
+        event = _one(tracker)
+        assert event["streaming"] is True
+        assert (event["input_tokens"], event["output_tokens"]) == (12, 3)
+        assert event["metadata"]["response_id"] == "resp_789"
+
+    def test_async_raw_response_is_recorded_when_parsed(self, tracker):
+        async def run():
+            raw = await _async_client(Endpoint()).responses.with_raw_response.create(
+                model=REQUESTED, input=PROMPT)
+            return raw.parse()
+        asyncio.run(run())
+        event = _one(tracker)
+        assert (event["input_tokens"], event["output_tokens"]) == (12, 3)
+
+    def test_failed_raw_call_is_still_recorded(self, tracker):
+        with pytest.raises(openai.InternalServerError):
+            _client(Endpoint(error=(502, "upstream down"))).chat.completions.with_raw_response.create(
+                model=REQUESTED, messages=_msgs())
+        assert _one(tracker)["success"] is False
