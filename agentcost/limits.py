@@ -315,32 +315,42 @@ class LimitsEngine:
                 self._block("paused", f"agent '{agent}' is paused in AgentCost", agent, model, estimate)
 
             rail = self._rail(policy, agent)
-            if rail is not None:
-                allowed = rail.get("allowed_models")
-                if allowed is not None and model not in allowed:
-                    return self._act(
-                        rail, "model", f"{model} is not among the models '{agent}' may use",
-                        agent, model, kwargs, input_text, estimate, can_downgrade,
-                    )
+            allowed = (rail or {}).get("allowed_models")
+            mode = (rail or {}).get("mode")
+            outside = allowed is not None and model not in allowed
+            if outside and mode == "block":
+                self._block("model", f"{model} is not among the models '{agent}' may use",
+                            agent, model, estimate)
 
+            # Only the project's own fallback can authorize spend past the cap.
+            # A non-blocking model decision must never short-circuit this check.
             budget = policy.get("budget") or {}
+            fallback = None
             if budget.get("mode") == "hard_cap" and self._budget_spent(budget):
                 fallback = budget.get("fallback_model")
                 detail = "the project's monthly budget is spent"
-                if fallback and fallback != model and can_downgrade:
-                    return self._downgrade("budget", detail, agent, model, fallback, kwargs,
-                                           input_text, estimate)
-                self._block("budget", detail, agent, model, estimate)
+                if (not fallback or fallback == model or not can_downgrade
+                        or (mode in ("block", "downgrade") and allowed is not None and fallback not in allowed)):
+                    self._block("budget", detail, agent, model, estimate)
+            elif outside:
+                return self._act(
+                    rail, "model", f"{model} is not among the models '{agent}' may use",
+                    agent, model, kwargs, input_text, estimate, can_downgrade,
+                )
 
-            if rail is not None and rail.get("max_cost_per_run_usd"):
+            if rail and rail.get("max_cost_per_run_usd") and (not fallback or mode == "block"):
                 run = self._run()
-                if run is not None and run["cost"] + estimate > float(rail["max_cost_per_run_usd"]):
+                projected = self._estimate(fallback, kwargs, input_text) if fallback else estimate
+                if run is not None and run["cost"] + projected > float(rail["max_cost_per_run_usd"]):
                     return self._act(
                         rail, "run_cost",
                         f"this run would pass its ${float(rail['max_cost_per_run_usd']):.2f} limit "
-                        f"(${run['cost']:.4f} spent, about ${estimate:.4f} for this call)",
+                        f"(${run['cost']:.4f} spent, about ${projected:.4f} for this call)",
                         agent, model, kwargs, input_text, estimate, can_downgrade,
                     )
+            if fallback:
+                return self._downgrade("budget", detail, agent, model, fallback, kwargs,
+                                       input_text, estimate)
             return model
         except LimitReached:
             raise
@@ -599,23 +609,13 @@ def gate(
     if engine is None or not isinstance(model, str) or not model:
         return model
     try:
-        allowed = engine.check_call(agent, model, kwargs, input_text, can_downgrade)
+        allowed = engine.check_call(agent, model, kwargs, input_text, can_downgrade and "model" in kwargs)
     except LimitReached:
         if token is not None:
             from ._reentrancy import exit_tracking
 
             exit_tracking(token)
         raise
-    if allowed != model and "model" in kwargs:
-        kwargs["model"] = allowed
-        return allowed
     if allowed != model:
-        # The model was not a keyword argument, so it cannot be switched here.
-        # The call runs as asked; the decision says so.
-        decision = _decision_var.get(None)
-        if decision is not None and decision.get("action") == "downgraded":
-            decision["action"] = "warned"
-            decision["detail"] = str(decision.get("detail", "")) + " (could not switch model here)"
-            decision["cost_avoided_usd"] = 0.0
-        return model
+        kwargs["model"] = allowed
     return allowed

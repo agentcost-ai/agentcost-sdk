@@ -23,11 +23,14 @@ pip install -e .
 
 ## Quick Start
 
+Copy the API key and project UUID from your project's settings. The display
+name cannot be used as the project ID.
+
 ```python
 from agentcost import track_costs
 
 # 2 lines to add cost tracking!
-track_costs.init(api_key="your_api_key", project_id="my-project")
+track_costs.init(api_key="your_api_key", project_id="your_project_uuid")
 
 # OpenAI — automatically tracked
 from openai import OpenAI
@@ -70,7 +73,7 @@ response = llm.invoke("Hello!")
 track_costs.init(
     # Required for cloud mode
     api_key="sk_...",
-    project_id="my-project",
+    project_id="your_project_uuid",
 
     # Optional settings
     base_url="https://api.agentcost.tech",   # Your backend URL

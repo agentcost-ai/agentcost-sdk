@@ -196,6 +196,39 @@ def test_spent_budget_without_a_fallback_refuses(openai_call):
     assert provider.models == []
 
 
+@pytest.mark.parametrize("mode", ["observe", "warn", "downgrade"])
+@pytest.mark.parametrize("budget", [
+    {"mode": "hard_cap", "exhausted": True},
+    {"mode": "hard_cap", "budget_usd": 1.0, "spend_mtd_usd": 0.9},
+])
+def test_model_decision_cannot_override_budget(mode, budget):
+    records = []
+    rail = _rail(mode=mode, allowed_models=[CHEAP], fallback_model=CHEAP)
+    engine = _engine(_policy(budget=budget, guardrails=[rail]), records)
+    engine.on_event({"cost": 0.2})
+    with pytest.raises(LimitReached) as caught:
+        engine.check_call("worker", MODEL)
+    assert caught.value.rule == "budget"
+    assert [r["metadata"]["limit_decision"]["action"] for r in records] == ["blocked"]
+
+
+def test_budget_fallback_obeys_agent_limits():
+    budget = {"mode": "hard_cap", "exhausted": True, "fallback_model": CHEAP}
+    rail = _rail(mode="block", allowed_models=[MODEL], max_cost_per_run_usd=0.01)
+    engine = _engine(_policy(budget=budget, guardrails=[rail]))
+    with pytest.raises(LimitReached) as caught:
+        engine.check_call("worker", MODEL)
+    assert caught.value.rule == "budget"
+    rail["allowed_models"].append(CHEAP)
+    with trace_context.workflow("job"):
+        engine.on_event({"cost": 1, "trace_id": trace_context.current_trace_id()})
+        with pytest.raises(LimitReached) as caught:
+            engine.check_call("worker", MODEL)
+        assert caught.value.rule == "run_cost"
+    with pytest.raises(LimitReached):
+        limits.gate("worker", MODEL, {})
+
+
 def test_spend_since_the_last_fetch_counts_toward_the_budget():
     engine = _engine(_policy(budget={"mode": "hard_cap", "exhausted": False,
                                      "budget_usd": 1.0, "spend_mtd_usd": 0.9}))

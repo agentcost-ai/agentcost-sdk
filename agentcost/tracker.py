@@ -69,14 +69,14 @@ class AgentCostTracker:
     Usage:
         ## Simple initialization
         from agentcost import track_costs
-        track_costs.init(api_key="sk_...", project_id="my-project")
+        track_costs.init(api_key="sk_...", project_id="your_project_uuid")
         
         ## Your LangChain code runs normally
         llm = ChatOpenAI()
         response = llm.invoke("Hello!")  # Automatically tracked!
         
         ## Or use as context manager
-        with track_costs.session(api_key="sk_...", project_id="my-project"):
+        with track_costs.session(api_key="sk_...", project_id="your_project_uuid"):
             llm.invoke("Hello!")   # Tracked within this block
     """
     

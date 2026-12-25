@@ -9,7 +9,8 @@ import json
 import pytest
 import time
 from typing import Callable, Optional
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
+from .provider_http import anthropic_http
 
 from agentcost import (
     track_costs,
@@ -44,9 +45,10 @@ def _assert_single_usage_event(events, input_tokens, output_tokens):
     assert events[0]["cost"] > 0
 
 
-def _slow_async_transport(handler, delay=0.05):
+def _slow_async_transport(handler, delay=0.05, httpx=None):
     """A transport with real latency, so concurrent requests genuinely overlap."""
-    import httpx
+    if httpx is None:
+        import httpx
 
     class _SlowTransport(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request):
@@ -268,8 +270,6 @@ class TestTrackCostsLocalMode:
         """Test agent context manager"""
         track_costs.init(local_mode=True, debug=False)
         
-        from agentcost.config import get_config
-        
         with track_costs.agent("test-agent"):
             from agentcost.tracker import _agent_name_var
             assert _agent_name_var.get() == "test-agent"
@@ -279,8 +279,6 @@ class TestTrackCostsLocalMode:
     def test_metadata_context_manager(self):
         """Test metadata context manager"""
         track_costs.init(local_mode=True, debug=False)
-        
-        from agentcost.config import get_config
         
         with track_costs.metadata(conversation_id="conv-123", user_id="user-456"):
             from agentcost.tracker import get_effective_metadata
@@ -336,7 +334,6 @@ class TestHTTPClient:
     def test_rate_limiter(self):
         """Test rate limiter allows requests within limit"""
         from agentcost.http_client import RateLimiter
-        import time
         
         limiter = RateLimiter(max_requests=5, window_seconds=1.0)
         
@@ -622,7 +619,7 @@ class TestAnthropicInterceptor:
     def _handler(cls, request):
         import json
 
-        import httpx
+        httpx = anthropic_http()
 
         if json.loads(request.content.decode()).get("stream", False):
             return httpx.Response(200, content=cls._sse_bytes(),
@@ -633,7 +630,7 @@ class TestAnthropicInterceptor:
     def tracked(self):
         """(client, events) with the interceptor active against a mock transport."""
         pytest.importorskip("anthropic")
-        httpx = pytest.importorskip("httpx")
+        httpx = anthropic_http()
         from anthropic import Anthropic
 
         from agentcost.anthropic_interceptor import AnthropicInterceptor
@@ -741,7 +738,7 @@ class TestAnthropicInterceptor:
     def test_async_stream_is_a_context_manager_not_a_coroutine(self):
         """`async with client.messages.stream(...)` must not raise."""
         pytest.importorskip("anthropic")
-        httpx = pytest.importorskip("httpx")
+        httpx = anthropic_http()
         from anthropic import AsyncAnthropic
 
         from agentcost.anthropic_interceptor import AnthropicInterceptor
@@ -771,7 +768,7 @@ class TestAnthropicInterceptor:
     def test_concurrent_async_calls_are_all_tracked(self):
         """A thread-local guard let one in-flight call suppress its siblings."""
         pytest.importorskip("anthropic")
-        httpx = pytest.importorskip("httpx")
+        httpx = anthropic_http()
         from anthropic import AsyncAnthropic
 
         from agentcost.anthropic_interceptor import AnthropicInterceptor
@@ -779,7 +776,7 @@ class TestAnthropicInterceptor:
         events = _gather_tracked(
             AnthropicInterceptor,
             lambda: AsyncAnthropic(api_key="test", http_client=httpx.AsyncClient(
-                transport=_slow_async_transport(self._handler))),
+                transport=_slow_async_transport(self._handler, httpx=httpx))),
             lambda client: client.messages.create(
                 model=self.MODEL, max_tokens=100, messages=_user_msgs()),
         )
@@ -796,7 +793,7 @@ class TestAnthropicInterceptor:
         thread-local guard this reported 1/5.
         """
         pytest.importorskip("anthropic")
-        httpx = pytest.importorskip("httpx")
+        httpx = anthropic_http()
         from anthropic import AsyncAnthropic
 
         from agentcost.anthropic_interceptor import AnthropicInterceptor
@@ -811,7 +808,7 @@ class TestAnthropicInterceptor:
         events = _gather_tracked(
             AnthropicInterceptor,
             lambda: AsyncAnthropic(api_key="test", http_client=httpx.AsyncClient(
-                transport=_slow_async_transport(self._handler))),
+                transport=_slow_async_transport(self._handler, httpx=httpx))),
             one_turn,
         )
 
@@ -826,7 +823,7 @@ class TestAnthropicInterceptor:
         likely shape of a real integration.
         """
         pytest.importorskip("anthropic")
-        httpx = pytest.importorskip("httpx")
+        httpx = anthropic_http()
         from anthropic import AsyncAnthropic
 
         from agentcost.anthropic_interceptor import AnthropicInterceptor
@@ -841,7 +838,7 @@ class TestAnthropicInterceptor:
         events = _gather_tracked(
             AnthropicInterceptor,
             lambda: AsyncAnthropic(api_key="test", http_client=httpx.AsyncClient(
-                transport=_slow_async_transport(self._handler))),
+                transport=_slow_async_transport(self._handler, httpx=httpx))),
             one_turn,
         )
 
@@ -1617,6 +1614,7 @@ class TestAuditRegressions:
             call = lambda msgs: client.chat.completions.create(model="gpt-4o", messages=msgs)
         else:
             pytest.importorskip("anthropic")
+            httpx = anthropic_http()
             from anthropic import Anthropic
             from agentcost.anthropic_interceptor import AnthropicInterceptor
             payload = {

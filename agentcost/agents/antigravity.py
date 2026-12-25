@@ -26,6 +26,7 @@ from ._common import bounded_id, build_event
 
 NAME = "antigravity"
 LABEL = "Antigravity"
+USES_ROW_CURSOR = True
 
 # The IDE runs no hooks, so nothing can trigger a sync from inside it.
 HOOK_EVENTS: Tuple[str, ...] = ()
@@ -71,11 +72,7 @@ def detect_billing() -> Optional[str]:
 
 
 def version(path: Path) -> int:
-    """What changes when the conversation does.
-
-    Not the file size: SQLite appends to the ``-wal`` file beside the database
-    and the database itself may not grow for a long time.
-    """
+    """Last write to the database or its WAL, used to date and settle calls."""
     stamps = [path.stat().st_mtime_ns]
     wal = path.with_name(path.name + "-wal")
     if wal.exists():
@@ -168,7 +165,11 @@ def parse(
     """Events for the calls recorded after the last one seen."""
     carry = dict(carry)
     seen = version(path)
-    last_sent = carry.get("idx", -1)
+    # A WAL checkpoint or restored timestamp can move the clock backwards.
+    # Only reset the row cursor when the database file itself was replaced.
+    file_id = path.stat().st_ino
+    replaced = file_id and carry.get("file_id") not in (None, 0, file_id)
+    last_sent = -1 if replaced else carry.get("idx", -1)
     try:
         # Read-only, so a conversation Antigravity has open is never disturbed.
         connection = sqlite3.connect(f"file:{quote(path.as_posix())}?mode=ro", uri=True, timeout=2)
@@ -182,6 +183,7 @@ def parse(
     except sqlite3.Error:
         return [], offset, carry  # locked, or not the layout expected: try again later
 
+    carry = {"file_id": file_id, "idx": last_sent}
     if rows and not include_open and time.time() - seen / 1e9 < SETTLE_SECONDS:
         rows = rows[:-1]
 

@@ -14,6 +14,7 @@ import json
 import pytest
 
 from agentcost import track_costs
+from .provider_http import anthropic_http
 
 MODEL_OPENAI = "gpt-4o-mini"
 MODEL_ANTHROPIC = "claude-3-5-sonnet-20241022"
@@ -178,7 +179,7 @@ class TestOpenAITracing:
 
 
 def _anthropic_handler(request):
-    import httpx
+    httpx = anthropic_http()
 
     return httpx.Response(200, json={
         "id": "msg_1", "type": "message", "role": "assistant", "model": MODEL_ANTHROPIC,
@@ -190,8 +191,7 @@ def _anthropic_handler(request):
 
 @pytest.fixture
 def anthropic_client(tracker):
-    pytest.importorskip("anthropic")
-    httpx = pytest.importorskip("httpx")
+    httpx = anthropic_http()
     from anthropic import Anthropic
 
     from agentcost.anthropic_interceptor import AnthropicInterceptor

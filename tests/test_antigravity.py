@@ -139,11 +139,27 @@ def test_sync_notices_a_change_the_file_size_does_not_show(conversation):
     assert sender.ids == ["ag-req_a"]
 
     size = conversation.stat().st_size
+    stamp = conversation.stat().st_mtime_ns
     _add(conversation, _call(request_id="req_b"))
+    os.utime(conversation, ns=(stamp, stamp))  # same tick on a coarse filesystem
     assert conversation.stat().st_size == size  # the new row fitted in a free page
 
     agent_sync.run_sync(config, sender=sender, fetch_pricing=False)
     assert sender.ids == ["ag-req_a", "ag-req_b"]
+
+
+def test_sync_revisits_the_last_row_after_streaming_settles(conversation, monkeypatch):
+    _add(conversation, _call(request_id="req_last"), idle=False)
+    config = _config(sources={"antigravity": {}})
+    sender = Recorder()
+    agent_sync.run_sync(config, sender=sender, fetch_pricing=False)
+    assert sender.ids == []
+
+    # Let the same row become eligible without another database write.
+    monkeypatch.setattr(antigravity, "SETTLE_SECONDS", 0)
+    for _ in range(2):
+        agent_sync.run_sync(config, sender=sender, fetch_pricing=False)
+    assert sender.ids == ["ag-req_last"]
 
 
 def test_connect_installs_no_hook_and_says_how_it_syncs(conversation, capsys, monkeypatch):

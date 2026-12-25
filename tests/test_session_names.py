@@ -105,7 +105,9 @@ def test_a_name_is_sent_once_and_again_only_when_it_changes(homes):
     agent_sync.run_sync(config, sources=["claude-code"], sender=sender, fetch_pricing=False)
     assert len(_names(sender)) == 1  # the chat moved on, its title did not
 
+    before = path.stat()
     _append(path, [_title("Fix the billing export and its tests")])
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     agent_sync.run_sync(config, sources=["claude-code"], sender=sender, fetch_pricing=False)
     assert _names(sender)[-1] == (SESSION, "Fix the billing export and its tests")
     assert len(_names(sender)) == 2

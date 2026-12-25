@@ -274,14 +274,15 @@ def _new_session_names(
             key = str(path)
             known = seen.get(key) or {}
             try:
-                modified = path.stat().st_mtime_ns
-                if known.get("mtime") == modified:
+                stat = path.stat()
+                # Two appends can share one filesystem timestamp.
+                if known.get("mtime") == stat.st_mtime_ns and known.get("size") == stat.st_size:
                     continue
                 found = source.session_name(path)
             except OSError:
                 continue
             title = found[1] if found else known.get("name")
-            remember[key] = {"mtime": modified, "name": title}
+            remember[key] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "name": title}
             if found and found[1] != known.get("name"):
                 records.append(
                     {"record_type": "session", "session_id": found[0], "name": found[1]}
@@ -344,15 +345,16 @@ def run_sync(
                 key = str(path)
                 entry = state["files"].get(key) or {}
                 try:
-                    # Bytes for a log that only grows; a source whose file does
-                    # not (SQLite) says for itself what marks a change.
-                    size = source.version(path) if hasattr(source, "version") else path.stat().st_size
                     offset = entry.get("offset", 0)
                     carry = entry.get("carry") or {}
-                    if offset > size:  # replaced by a shorter file: start over
-                        offset, carry = 0, {}
-                    if offset == size:
-                        continue
+                    # Byte offsets apply only to append-only logs. SQLite
+                    # checks for rows after its saved index even on a quiet file.
+                    if not getattr(source, "USES_ROW_CURSOR", False):
+                        size = path.stat().st_size
+                        if offset > size:  # replaced by a shorter file: start over
+                            offset, carry = 0, {}
+                        if offset == size:
+                            continue
                     found, offset, carry = source.parse(path, offset, carry)
                 except OSError:
                     continue  # deleted or locked mid-read; the next sync retries

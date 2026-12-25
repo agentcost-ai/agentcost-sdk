@@ -6,6 +6,7 @@ returned by Gemini rather than estimating tokens locally, including streamed
 calls once the final usage-bearing chunk has been consumed.
 """
 
+import dis
 import hashlib
 import inspect
 import time
@@ -126,7 +127,13 @@ def _never_ran(stream: Any) -> bool:
         # Before 3.12 there is no accessor: an unstarted frame has not executed
         # an instruction yet, and an exhausted one has dropped its frame.
         frame = stream.ag_frame
-        return frame is not None and frame.f_lasti < 0
+        if frame is None:
+            return False
+        # CPython 3.11 creates the frame at RETURN_GENERATOR. A closure
+        # can put COPY_FREE_VARS before it, so offset zero alone is insufficient.
+        return frame.f_lasti < 0 or (
+            frame.f_code.co_code[frame.f_lasti] == dis.opmap.get("RETURN_GENERATOR")
+        )
     return False
 
 

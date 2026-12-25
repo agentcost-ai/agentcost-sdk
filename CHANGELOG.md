@@ -7,6 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-26
+
+### Fixed
+- A project's hard budget cap now always applies. A guardrail set to observe,
+  warn or switch models could let a call through after the monthly budget was
+  spent. Once the cap is reached, only the budget's fallback model can let
+  calls continue, and a call whose model cannot be switched is stopped.
+- The cost-per-run check uses the fallback model's price when a call is
+  switched to it.
+- Coding-agent sync no longer misses calls when two log writes share one
+  filesystem timestamp, and Antigravity calls are no longer resent after a
+  SQLite WAL checkpoint.
+- Gemini async calls are recognised correctly on Python 3.11 when the caller
+  is a closure.
+
+### Changed
+- Examples and docstrings use the project UUID for `project_id`. The display
+  name cannot be used as the project ID.
+
 ## [0.4.2] - 2026-12-11
 
 ### Fixed
